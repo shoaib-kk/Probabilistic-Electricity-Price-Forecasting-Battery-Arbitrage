@@ -17,8 +17,8 @@ perfect-foresight bound.
 
 ```
                         ┌──────────────────────────────────────────────┐
- AEMO 5MIN API ───────► │        LIVE TICK (GitHub Actions, */30)      │
- (NEMWEB fallback)      │ fetch prices ─► build features ─► quantile   │
+ NEMWEB DispatchIS ───► │        LIVE TICK (GitHub Actions, */30)      │
+ (+ monthly CSVs)       │ fetch prices ─► build features ─► quantile   │
  Open-Meteo solar ────► │ forecasts ─► RL policy (numpy) ─► settle     │
                         │ battery P&L ─► append ledger                 │
                         └──────────────────┬───────────────────────────┘
@@ -27,8 +27,8 @@ perfect-foresight bound.
  forecaster + PPO (5 seeds) ─► models/  Streamlit dashboard (public)
 ```
 
-- **Data**: 5-minute VIC1 dispatch price/demand (AEMO visualisation API live,
-  monthly archive CSVs for history, NEMWEB DispatchIS as live fallback);
+- **Data**: 5-minute VIC1 dispatch price/demand (NEMWEB DispatchIS live,
+  monthly archive CSVs for history and to backfill any holes);
   solar irradiance from Open-Meteo (forecast + archive). Everything resampled
   to 30-minute intervals labelled by interval start, NEM market time (UTC+10).
 - **Forecasting**: LightGBM quantile regression (q05/q50/q95) at 30 and 60 min
@@ -40,7 +40,11 @@ perfect-foresight bound.
 - **Live loop**: a GitHub Actions cron job every 30 minutes runs one tick and
   publishes ledger/state to the `live-data` branch. Inference is pure
   numpy + LightGBM (policies are exported from torch at deploy time, with a
-  parity test).
+  parity test). Each tick writes `artifacts/live/health.json`, and the
+  workflow fails (so GitHub emails the owner) if prices stop updating or
+  the RL agents lack a full feature window. GitHub runs the cron
+  best-effort, often only a few times a day; each tick catches up every
+  missed interval using only data from before it.
 
 ## RL formulation
 
@@ -78,7 +82,7 @@ perfect-foresight bound.
 src/
   config.py               battery/cost/action/paths configuration
   Battery_model.py        SoC/power/efficiency battery simulator
-  data_feeds/             live AEMO price feed (+ NEMWEB fallback), Open-Meteo solar
+  data_feeds/             live AEMO price feed (NEMWEB + monthly backfill), Open-Meteo solar
   rl/
     features.py           THE feature/state builder (shared by train + live)
     forecast.py           LightGBM quantile + conformal forecaster (persistable)

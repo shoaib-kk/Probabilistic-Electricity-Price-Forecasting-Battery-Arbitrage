@@ -48,17 +48,46 @@ def load_deployment(deploy_dir: Path = config.DEPLOYED_DIR):
 
 
 def build_market_frame(
-    prices_5min: pd.DataFrame, weather_hourly: pd.DataFrame
+    prices_5min: pd.DataFrame,
+    weather_hourly: pd.DataFrame,
+    max_fill_intervals: int = config.MAX_FEATURE_FILL_INTERVALS,
 ) -> pd.DataFrame:
-    df30 = resample_to_30min(prices_5min)
+    """Settled 30-minute intervals on a regular grid, plus irradiance.
+
+    Features are built with row shifts and rolling windows, so the frame
+    must be a regular 30-minute grid: otherwise a missing block would make
+    "lag 1" silently mean an interval hours earlier. Short holes (up to
+    ``max_fill_intervals``) are interpolated for feature purposes only; the
+    ``observed`` column marks real settled intervals, and only those are
+    ever traded or settled. Longer holes stay NaN, so strategies that need
+    the full feature window hold until the history is whole again.
+    """
+    observed = resample_to_30min(prices_5min)
+    if observed.empty:
+        return observed.assign(ghi=pd.Series(dtype=float), observed=pd.Series(dtype=bool))
+    grid = pd.date_range(observed.index.min(), observed.index.max(), freq="30min")
+    df30 = observed.reindex(grid)
+    df30.index.name = observed.index.name
+    df30["observed"] = df30["rrp"].notna()
+    df30["demand"] = df30["demand"].ffill(limit=max_fill_intervals)
+    df30["rrp"] = df30["rrp"].interpolate(limit=max_fill_intervals, limit_area="inside")
+    df30["demand"] = df30["demand"].interpolate(
+        limit=max_fill_intervals, limit_area="inside"
+    )
     if len(weather_hourly):
         ghi30 = hourly_to_30min(weather_hourly)
         df30["ghi"] = ghi30.reindex(df30.index).interpolate(limit=4).fillna(0.0)
     else:
         logger.warning("No weather data available; using ghi=0")
         df30["ghi"] = 0.0
-    df30["demand"] = df30["demand"].ffill()
-    return df30.dropna(subset=["rrp", "demand"])
+    n_missing = int((~df30["observed"]).sum())
+    if n_missing:
+        logger.warning(
+            "%d of %d 30-minute intervals missing from the price cache",
+            n_missing,
+            len(df30),
+        )
+    return df30
 
 
 def extend_with_future_ghi(
@@ -75,6 +104,8 @@ def extend_with_future_ghi(
         df30.index[-1] + pd.Timedelta(minutes=30), periods=steps, freq="30min"
     )
     future = pd.DataFrame(index=future_idx, columns=df30.columns, dtype=float)
+    if "observed" in future:
+        future["observed"] = False
     if len(weather_hourly):
         ghi30 = hourly_to_30min(weather_hourly)
         future["ghi"] = ghi30.reindex(future_idx).interpolate(limit=4).fillna(0.0)
@@ -97,18 +128,20 @@ def run_tick(deploy_dir: Path = config.DEPLOYED_DIR) -> dict:
     df30 = build_market_frame(prices, weather)
     if df30.empty:
         return {"status": "no_complete_intervals", "intervals_processed": 0}
+    settled = df30.index[df30["observed"].astype(bool)]
 
     state = load_state(strategy_names=strategy_names)
     last = pd.Timestamp(state["last_processed"]) if state["last_processed"] else None
     if last is not None:
-        pending = df30.index[df30.index > last]
+        pending = settled[settled > last]
     else:
-        pending = df30.index[-1:]  # first ever tick: start from the latest interval
+        pending = settled[-1:]  # first ever tick: start from the latest interval
     pending = pending[-config.MAX_CATCHUP_INTERVALS:]
     if len(pending) == 0:
         return {"status": "up_to_date", "intervals_processed": 0}
 
-    features = F.build_feature_frame(extend_with_future_ghi(df30, weather))
+    market = df30.drop(columns="observed")
+    features = F.build_feature_frame(extend_with_future_ghi(market, weather))
     forecasts = forecaster.predict(features)
     obs_mat, obs_idx = F.build_obs_matrix(features, forecasts)
     obs_pos = {ts: i for i, ts in enumerate(obs_idx)}
@@ -118,15 +151,18 @@ def run_tick(deploy_dir: Path = config.DEPLOYED_DIR) -> dict:
     decided_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     rows: list[dict] = []
+    rl_blind: list[pd.Timestamp] = []
     for T in pending:
         price = float(df30.loc[T, "rrp"])
         obs_row = obs_mat[obs_pos[T]] if T in obs_pos else None
         fc = forecasts.loc[T] if T in forecasts.index else None
+        if obs_row is None:
+            rl_blind.append(T)
         for name in strategy_names:
             st = state["strategies"][name]
-            if obs_row is None:
-                action_idx = ACTION_HOLD  # not enough history to act honestly
-            elif name == "threshold":
+            # The rule baseline only needs last interval's price, so it keeps
+            # trading even when the RL feature window is incomplete.
+            if name == "threshold":
                 p = float(lag1.loc[T]) if pd.notna(lag1.loc[T]) else None
                 if p is None:
                     action_idx = ACTION_HOLD
@@ -136,6 +172,8 @@ def run_tick(deploy_dir: Path = config.DEPLOYED_DIR) -> dict:
                     action_idx = ACTION_DISCHARGE_FULL
                 else:
                     action_idx = ACTION_HOLD
+            elif obs_row is None:
+                action_idx = ACTION_HOLD  # not enough history to act honestly
             else:
                 obs = np.concatenate(([np.float32(st["soc"])], obs_row))
                 action_idx = policies[name].predict(obs)
@@ -179,6 +217,8 @@ def run_tick(deploy_dir: Path = config.DEPLOYED_DIR) -> dict:
         "intervals_processed": int(len(pending)),
         "latest_interval": str(pending[-1]),
         "latest_actions": latest,
+        "rl_intervals_without_features": len(rl_blind),
+        "rl_acted_latest": bool(pending[-1] not in rl_blind),
     }
     logger.info("Tick complete: %s", summary)
     return summary

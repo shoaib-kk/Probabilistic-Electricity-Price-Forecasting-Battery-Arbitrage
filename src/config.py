@@ -37,6 +37,7 @@ PRICE_CACHE_CSV = LIVE_DIR / "price_cache.csv"
 WEATHER_CACHE_CSV = LIVE_DIR / "weather_cache.csv"
 LEDGER_CSV = LIVE_DIR / "ledger.csv"
 STATE_JSON = LIVE_DIR / "state.json"
+HEALTH_JSON = LIVE_DIR / "health.json"
 
 # --- Battery and cost model (match src.arbitrage_sim defaults) ------------
 @dataclass(frozen=True)
@@ -78,7 +79,15 @@ FEATURE_WARMUP_STEPS = 336  # longest lookback used by the feature builder
 
 # Live loop
 PRICE_CACHE_DAYS = 14
-MAX_CATCHUP_INTERVALS = 48  # at most one day of catch-up per tick
+# GitHub's scheduler often runs the "every 30 minutes" cron only a few times
+# a day, so allow two days of catch-up per tick.
+MAX_CATCHUP_INTERVALS = 96
+# Holes in the price history up to this many 30-minute intervals are
+# interpolated for features only (never traded on); longer holes block RL.
+MAX_FEATURE_FILL_INTERVALS = 4
+# The health check fails the workflow when the newest settled interval is
+# older than this, or when the RL agents could not act on the newest one.
+MAX_STALE_HOURS = 3.0
 
 
 def market_now() -> datetime:

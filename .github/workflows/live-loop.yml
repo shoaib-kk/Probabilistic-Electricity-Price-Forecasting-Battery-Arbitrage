@@ -52,3 +52,9 @@ jobs:
           fi
           git commit -m "live tick $(date -u +%FT%TZ)"
           git push --force origin HEAD:live-data
+
+      # Last, so the ledger above is always published first. Fails the run
+      # (and GitHub emails the repo owner) if prices stop updating or the
+      # RL agents can't act, instead of reporting success while stalled.
+      - name: Check live loop health
+        run: python scripts/check_live_health.py
