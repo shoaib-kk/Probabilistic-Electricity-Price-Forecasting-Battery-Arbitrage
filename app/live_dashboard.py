@@ -12,11 +12,11 @@ import json
 import os
 import pathlib
 
-import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
 import pandas as pd
 import requests
 import streamlit as st
+
+from src import viz
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -26,17 +26,8 @@ LIVE_DATA_URL = os.environ.get(
     "Probabilistic-Electricity-Price-Forecasting-Battery-Arbitrage/live-data",
 )
 
-# Fixed entity -> color assignment (validated categorical palette).
-# Color follows the strategy everywhere; seeds other than the primary are
-# de-emphasized tints of the same entity hue.
-C_RL = "#2a78d6"
-C_RL_OTHER = "#9ec5f4"
-C_THRESHOLD = "#1baf7a"
-C_PERFECT = "#eda100"
-C_PRICE = "#52514e"
-C_CHARGE = "#008300"
-C_DISCHARGE = "#e34948"
-GRID = dict(alpha=0.25, linewidth=0.8)
+# Charts (and their colors) live in src/viz.py, shared with
+# scripts/report_results.py so the README figures match the dashboard.
 
 DISCLAIMER = (
     "**Simulated paper trading only.** No real money, market participation, or "
@@ -70,7 +61,9 @@ def load_live_ledger() -> pd.DataFrame | None:
     raw = load_live_file("artifacts/live/ledger.csv")
     if raw is None:
         return None
-    df = pd.read_csv(io.BytesIO(raw), parse_dates=["interval_start"])
+    df = pd.read_csv(io.BytesIO(raw))
+    # Midnight stamps are written as a bare date, so the format is mixed.
+    df["interval_start"] = pd.to_datetime(df["interval_start"], format="mixed")
     return df.sort_values(["strategy", "interval_start"])
 
 
@@ -84,81 +77,6 @@ def _fmt_age(latest: pd.Timestamp) -> str:
     now = pd.Timestamp.utcnow().tz_localize(None) + pd.Timedelta(hours=10)
     mins = max(0.0, (now - latest).total_seconds() / 60.0)
     return f"{mins/60:.1f} h ago" if mins >= 90 else f"{mins:.0f} min ago"
-
-
-def _style_time_axis(ax):
-    ax.grid(True, **GRID)
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b\n%H:%M"))
-
-
-def strategy_color(name: str, primary: str) -> tuple[str, float, str]:
-    """(color, linewidth, label) for a strategy line."""
-    if name == primary:
-        return C_RL, 2.4, f"RL agent ({primary})"
-    if name.startswith("rl_seed"):
-        return C_RL_OTHER, 1.0, None  # grouped under one legend entry
-    if name == "threshold":
-        return C_THRESHOLD, 2.0, "Threshold baseline"
-    if name == "perfect_foresight":
-        return C_PERFECT, 2.0, "Perfect foresight (bound)"
-    return "#898781", 1.2, name
-
-
-def plot_live_price(df_primary: pd.DataFrame, hours: int = 48):
-    cutoff = df_primary["interval_start"].max() - pd.Timedelta(hours=hours)
-    w = df_primary[df_primary["interval_start"] >= cutoff]
-    fig, ax = plt.subplots(figsize=(12, 4))
-    if {"h1_q05", "h1_q95"}.issubset(w.columns) and w["h1_q05"].notna().any():
-        ax.fill_between(w["interval_start"], w["h1_q05"], w["h1_q95"],
-                        color=C_RL, alpha=0.15, label="Forecast 90% band")
-    ax.plot(w["interval_start"], w["price_mwh"], color=C_PRICE, lw=1.6,
-            label="Price (settled)")
-    charges = w[w["action"].str.startswith("charge")]
-    discharges = w[w["action"].str.startswith("discharge")]
-    ax.scatter(charges["interval_start"], charges["price_mwh"], marker="^",
-               s=48, color=C_CHARGE, zorder=3, label="Agent charged")
-    ax.scatter(discharges["interval_start"], discharges["price_mwh"], marker="v",
-               s=48, color=C_DISCHARGE, zorder=3, label="Agent discharged")
-    ax.set_ylabel("Price ($/MWh)")
-    ax.set_title(f"VIC1 30-min price, last {hours}h — RL agent decisions")
-    _style_time_axis(ax)
-    ax.legend(loc="upper left", frameon=False, ncols=2, fontsize=9)
-    fig.tight_layout()
-    return fig
-
-
-def plot_live_pnl(ledger: pd.DataFrame, primary: str):
-    fig, ax = plt.subplots(figsize=(12, 4))
-    seen_other = False
-    for name, chunk in ledger.groupby("strategy"):
-        color, lw, label = strategy_color(name, primary)
-        if label is None:
-            label = None if seen_other else "RL agent (other seeds)"
-            seen_other = True
-        ax.plot(chunk["interval_start"], chunk["cumulative_profit"],
-                color=color, lw=lw, label=label)
-    ax.axhline(0, color="#898781", lw=0.8)
-    ax.set_ylabel("Cumulative P&L ($)")
-    ax.set_title("Live paper-trading P&L — RL agent vs threshold baseline")
-    _style_time_axis(ax)
-    ax.legend(loc="best", frameon=False, fontsize=9)
-    fig.tight_layout()
-    return fig
-
-
-def plot_live_soc(df_primary: pd.DataFrame, hours: int = 48):
-    cutoff = df_primary["interval_start"].max() - pd.Timedelta(hours=hours)
-    w = df_primary[df_primary["interval_start"] >= cutoff]
-    fig, ax = plt.subplots(figsize=(12, 2.2))
-    ax.fill_between(w["interval_start"], 0, w["soc"] * 100, color=C_RL, alpha=0.25)
-    ax.plot(w["interval_start"], w["soc"] * 100, color=C_RL, lw=1.8)
-    ax.set_ylabel("SoC (%)")
-    ax.set_ylim(0, 100)
-    ax.set_title("Battery state of charge (RL agent)")
-    _style_time_axis(ax)
-    fig.tight_layout()
-    return fig
 
 
 def render_live_page():
@@ -194,9 +112,10 @@ def render_live_page():
                 delta=None if pd.isna(thr_pnl)
                 else f"{last['cumulative_profit'] - thr_pnl:+,.2f} agent edge")
 
-    st.pyplot(plot_live_price(df_primary))
-    st.pyplot(plot_live_pnl(ledger, primary))
-    st.pyplot(plot_live_soc(df_primary))
+    st.pyplot(viz.plot_live_decisions(df_primary))
+    st.pyplot(viz.plot_cumulative_pnl(ledger, primary, source=None))
+    st.pyplot(viz.plot_soc(df_primary))
+    st.pyplot(viz.plot_daily_profile(ledger, primary, source=None))
 
     if meta:
         with st.expander("Deployment details"):
@@ -230,56 +149,6 @@ def load_backtest() -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
     return summary, cum
 
 
-def plot_backtest_cum(cum: pd.DataFrame):
-    rl_cols = [c for c in cum.columns if c.startswith("rl_seed")]
-    fig, ax = plt.subplots(figsize=(12, 4.5))
-    for c in rl_cols:
-        ax.plot(cum.index, cum[c], color=C_RL_OTHER, lw=0.9,
-                label="RL seeds" if c == rl_cols[0] else None)
-    if rl_cols:
-        ax.plot(cum.index, cum[rl_cols].mean(axis=1), color=C_RL, lw=2.4,
-                label="RL agent (seed mean)")
-    if "threshold" in cum:
-        ax.plot(cum.index, cum["threshold"], color=C_THRESHOLD, lw=2.0,
-                label="Threshold baseline")
-    if "perfect_foresight" in cum:
-        ax.plot(cum.index, cum["perfect_foresight"], color=C_PERFECT, lw=2.0,
-                label="Perfect foresight (bound)")
-    ax.axhline(0, color="#898781", lw=0.8)
-    ax.set_ylabel("Cumulative P&L ($)")
-    ax.set_title("Walk-forward test windows, stitched — cumulative P&L")
-    _style_time_axis(ax)
-    ax.legend(loc="upper left", frameon=False, fontsize=9)
-    fig.tight_layout()
-    return fig
-
-
-def plot_fold_profits(summary: pd.DataFrame):
-    rl = summary[summary["strategy"].str.startswith("rl_seed")]
-    rl_stats = rl.groupby("fold_id")["total_profit"].agg(["mean", "std"])
-    thr = summary[summary["strategy"] == "threshold"].set_index("fold_id")["total_profit"]
-    pf = summary[summary["strategy"] == "perfect_foresight"].set_index("fold_id")["total_profit"]
-    folds = rl_stats.index.to_numpy()
-    width = 0.27
-    fig, ax = plt.subplots(figsize=(12, 4))
-    ax.bar(folds - width, rl_stats["mean"], width, yerr=rl_stats["std"].fillna(0),
-           color=C_RL, capsize=3, label="RL agent (mean ± std across seeds)")
-    ax.bar(folds, thr.reindex(folds), width, color=C_THRESHOLD,
-           label="Threshold baseline")
-    ax.bar(folds + width, pf.reindex(folds), width, color=C_PERFECT,
-           label="Perfect foresight (bound)")
-    ax.axhline(0, color="#898781", lw=0.8)
-    ax.set_xlabel("Walk-forward fold")
-    ax.set_ylabel("Test-window profit ($)")
-    ax.set_title("Profit per fold")
-    ax.grid(True, axis="y", **GRID)
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.set_xticks(folds)
-    ax.legend(loc="best", frameon=False, fontsize=9)
-    fig.tight_layout()
-    return fig
-
-
 def render_backtest_page():
     st.title("RL Walk-Forward Backtest")
     st.caption(
@@ -308,8 +177,8 @@ def render_backtest_page():
                 f"{100 * per_seed.mean() / pf_total:.0f}%" if pf_total else "N/A")
 
     if cum is not None and not cum.empty:
-        st.pyplot(plot_backtest_cum(cum))
-    st.pyplot(plot_fold_profits(summary))
+        st.pyplot(viz.plot_backtest_cum(cum))
+    st.pyplot(viz.plot_fold_profits(summary))
 
     st.subheader("Metrics by strategy (summed / averaged over folds)")
     agg = (

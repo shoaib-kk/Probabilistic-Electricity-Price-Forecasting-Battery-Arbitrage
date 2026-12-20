@@ -94,9 +94,12 @@ scripts/
   run_backtest.py         walk-forward backtest + report figures
   train_agent.py          train 5 seeds, export deployment bundle
   live_tick.py            one scheduled live tick
+  report_results.py       headline metrics + figures from the live ledger
 app/streamlit_app.py      dashboard (live + backtest + legacy pages)
+src/viz.py                charts shared by the dashboard and the report
 models/deployed/          committed deployment bundle (forecaster, policies, meta)
 artifacts/backtest/       walk-forward report (CSVs + figures)
+artifacts/report/         live results: metrics CSVs + README figures
 artifacts/live/           ledger, state, caches (updated on `live-data` branch)
 .github/workflows/live-loop.yml   the 30-min scheduler
 ```
@@ -129,10 +132,69 @@ raw URLs — so the Streamlit app never redeploys on data updates.
 
 ## Results
 
-See the **RL Backtest** page on the dashboard, or `artifacts/backtest/`
-(`wf_cumulative_pnl.png`, `wf_fold_profits.png`, `wf_fold_summary.csv`) for the
-current walk-forward report: cumulative P&L, Sharpe, max drawdown, cycles, and
-profit-per-cycle for the RL agent (per seed) vs both baselines.
+The deployed bundle (forecaster + 5 RL seeds) was trained on data up to
+4 July 2026, so everything it has traded live since 6 July is out of sample.
+The numbers below cover 6 July to 31 October 2026. From early November the
+live loop stopped producing forecasts and the RL agents mostly held; that
+period is left out until the loop fix lands (see the `claude/fix-live-loop`
+branch).
+
+Live paper trading, 06 Jul 2026 to 31 Oct 2026 (5,089 traded half-hours, about 106 days). Perfect foresight over the same intervals: $676.
+
+| Strategy | Net profit | $/kW/year | % of perfect foresight | Sharpe (daily, ann.) | Max drawdown | Full cycles |
+|---|---|---|---|---|---|---|
+| RL agent, deployed seed (3) | $120 | $8 | 18% | 7.35 | $22 | 55 |
+| RL agent, all 5 seeds (mean ± std) | $120 ± 37 | $8 | 18% | 7.45 | $15 | 47 |
+| Threshold rule (baseline) | $149 | $10 | 22% | 7.42 | $5 | 43 |
+
+Price forecast, 30 minutes ahead (5,089 intervals):
+
+| Measure | Model | Naive baseline |
+|---|---|---|
+| Prices inside the 90% range | 89.2% | target 90% |
+| Median width of the 90% range | $35/MWh | |
+| Pinball loss (avg of q05, q50, q95) | $3.06/MWh | $4.04/MWh (+24% skill) |
+| Mean absolute error of the median | $10.49/MWh | $11.25/MWh last price (+7% skill) |
+
+How to read these:
+
+- **% of perfect foresight** (capture rate) is net profit divided by what the
+  same battery could have made knowing every price in advance, solved as an
+  LP over exactly the same half-hours with the same costs and starting charge.
+  NEM battery benchmarks report trading performance this way.
+- **$/kW/year** is net profit annualised over the traded half-hours, per kW of
+  power. It is far below what real NEM batteries earn: this is energy
+  arbitrage only (no FCAS), on 30-minute average prices that smooth out
+  5-minute spikes, after a 1% fee and a $0.03/kWh degradation charge.
+- **Naive baseline** for the forecast is the last settled price plus the
+  spread of 30-minute price changes over the previous week. Pinball loss is
+  compared on the intervals where both have a forecast.
+
+What the numbers say:
+
+- The simple threshold rule made more than the RL agent over the whole
+  period ($149 vs $120 for the deployed seed). On average the RL seeds lost a little in
+  July, then edged ahead of the rule in September and October.
+- The RL agent cycles harder (55 vs 43 full cycles) and had deeper drawdowns.
+  Seeds differ a lot: from $57 to $155 over the same prices.
+- The forecaster beats the naive baseline (24% lower pinball loss), and its
+  90% range held 93% of prices in July and August, but coverage drifted down
+  to 84% by October. A periodic retrain or recalibration is the likely fix.
+
+![Cumulative profit](artifacts/report/cumulative_profit.png)
+![Share of perfect-foresight profit by month](artifacts/report/capture_by_month.png)
+![Typical day](artifacts/report/daily_profile.png)
+![Price vs forecast for one week](artifacts/report/forecast_week.png)
+![Forecast range coverage by month](artifacts/report/forecast_coverage_by_month.png)
+
+Regenerate the tables and figures from the published live ledger with:
+
+```bash
+python scripts/report_results.py --end 2026-11-01
+```
+
+The walk-forward backtest (`scripts/run_backtest.py`) writes its report to
+`artifacts/backtest/`; those outputs are not committed yet.
 
 The original conformal-policy project this evolved from is preserved under the
 legacy dashboard pages and `pipelines/` + `docs/Data_pipeline.md`.
