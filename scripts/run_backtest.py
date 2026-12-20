@@ -50,11 +50,11 @@ def main() -> None:
         max_folds=args.max_folds,
     )
 
-    # Report figures (same entity colors as the dashboard).
+    # Report figures (same charts as the dashboard).
     import matplotlib
 
     matplotlib.use("Agg")
-    from app.live_dashboard import plot_backtest_cum, plot_fold_profits
+    from src.viz import plot_backtest_cum, plot_fold_profits
 
     cum = pd.read_csv(
         config.BACKTEST_DIR / "wf_cumulative_pnl.csv", index_col=0, parse_dates=True

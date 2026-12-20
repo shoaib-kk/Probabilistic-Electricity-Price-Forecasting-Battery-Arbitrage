@@ -15,33 +15,11 @@ from src.rl import features as F
 from src.rl.baselines import make_threshold_policy, thresholds_from_prices
 from src.rl.env import EnvData, make_env_data, rollout_policy
 from src.rl.forecast import PriceForecaster
+from src.rl.metrics import ledger_metrics  # noqa: F401  (re-exported)
 from src.rl.perfect_foresight import solve_perfect_foresight
 from src.rl.train import train_ppo
 
 logger = logging.getLogger(__name__)
-
-
-def ledger_metrics(
-    ledger: pd.DataFrame, capacity_kwh: float = config.BatteryConfig().capacity_kwh
-) -> dict:
-    daily = ledger["profit"].resample("D").sum()
-    std = float(daily.std())
-    sharpe = float(daily.mean() / std * np.sqrt(365.0)) if std > 0 else 0.0
-    cum = ledger["cumulative_profit"]
-    max_dd = float((cum.cummax() - cum).max())
-    throughput = float(
-        ledger["energy_bought_kwh"].sum() + ledger["energy_sold_kwh"].sum()
-    )
-    cycles = throughput / (2.0 * capacity_kwh) if capacity_kwh > 0 else 0.0
-    total = float(cum.iloc[-1]) if len(cum) else 0.0
-    return {
-        "total_profit": total,
-        "sharpe_daily_ann": sharpe,
-        "max_drawdown": max_dd,
-        "equivalent_cycles": cycles,
-        "profit_per_cycle": total / cycles if cycles > 0 else 0.0,
-        "n_intervals": int(len(ledger)),
-    }
 
 
 def rl_policy_from_model(model):

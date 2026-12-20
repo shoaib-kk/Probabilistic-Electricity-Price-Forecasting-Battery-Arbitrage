@@ -1,0 +1,2 @@
+n_intervals,nominal_coverage,coverage,median_interval_width_mwh,pinball_loss_mwh,pinball_loss_vs_naive_mwh,naive_pinball_loss_mwh,pinball_skill_vs_naive,n_compared_naive,mae_median_mwh,mae_persistence_mwh,mae_skill_vs_persistence,n_compared_persistence
+5089,0.9,0.891727254863431,34.60923192284222,3.194061909405678,3.062577911790763,4.039629006548866,0.24186654100516447,4933,10.492310421395473,11.246089051395302,0.06702584574557569,4981

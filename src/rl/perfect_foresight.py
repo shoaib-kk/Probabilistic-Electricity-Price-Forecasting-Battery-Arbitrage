@@ -8,13 +8,17 @@ is allowed, so this is a strict upper bound on the Discrete(5) policies.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 from scipy import sparse
 from scipy.optimize import linprog
 
 from src import config
-from src.rl.env import EnvData
+
+if TYPE_CHECKING:  # avoid importing gymnasium just to read prices
+    from src.rl.env import EnvData
 
 
 def solve_perfect_foresight(
